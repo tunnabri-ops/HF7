@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HF7 Studio — write HTML, render video</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b1020; --panel:#131a30; --line:#263154; --text:#e8edf8; --muted:#9fb3d9; --accent:#38bdf8; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Inter, system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; gap:16px; align-items:baseline; padding:16px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:20px; margin:0; }
+  header p { margin:0; color:var(--muted); font-size:14px; }
+  main { display:grid; grid-template-columns: minmax(340px, 1fr) minmax(340px, 1.2fr); gap:16px; padding:16px 20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:14px; }
+  .panel h2 { font-size:14px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); margin:0 0 10px; }
+  textarea { width:100%; min-height:420px; background:#0a0f1e; color:var(--text); border:1px solid var(--line);
+             border-radius:10px; padding:12px; font-family:ui-monospace, Menlo, monospace; font-size:13px; line-height:1.5; }
+  button, select { background:#1b2547; color:var(--text); border:1px solid var(--line); border-radius:9px;
+                   padding:8px 12px; font-size:14px; cursor:pointer; }
+  button:hover, select:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); color:#04263a; font-weight:700; border-color:transparent; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:10px 0; }
+  #stage { width:100%; border-radius:10px; overflow:hidden; background:#000; line-height:0; }
+  #stage img, #stage canvas { width:100%; height:auto; display:block; }
+  input[type=range] { flex:1; accent-color:var(--accent); }
+  #time { font-family:ui-monospace, monospace; color:var(--muted); min-width:96px; text-align:right; }
+  #issues { margin:0; padding-left:18px; font-size:14px; }
+  #issues .error { color:#fda4af; }
+  #issues .warning { color:#fcd34d; }
+  #issues .ok { color:#6ee7b7; list-style:none; margin-left:-18px; }
+  #storyboard { font-size:14px; color:var(--muted); white-space:pre-wrap; font-family:ui-monospace, monospace; }
+  .hint { color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>HF7 Studio</h1>
+  <p>Write HTML with <code>data-start</code> / <code>data-duration</code> timing. Scrub it, check it, export it.</p>
+</header>
+<main>
+  <section class="panel">
+    <h2>Composition</h2>
+    <div class="row">
+      <select id="template" aria-label="Template">
+        <option value="product">Product intro (16:9)</option>
+        <option value="explainer">Explainer (16:9)</option>
+        <option value="social">Social short (9:16)</option>
+        <option value="blank">Blank</option>
+      </select>
+      <button id="load-template">Load template</button>
+      <button id="check">Check</button>
+    </div>
+    <textarea id="source" spellcheck="false" aria-label="Composition HTML"></textarea>
+    <p class="hint">Elements: h1/h2/p text, div box/bar/circle, img (https), p data-kind="caption".
+       Animations: fade, rise, slide-left, slide-right, zoom, pop, grow, type, none.</p>
+  </section>
+  <section class="panel">
+    <h2>Preview</h2>
+    <div id="stage"><img id="preview" alt="Composition preview frame"></div>
+    <div class="row">
+      <button id="play" class="primary">Play</button>
+      <input id="scrub" type="range" min="0" max="1000" value="0" aria-label="Scrub timeline">
+      <span id="time">0.00s / 0s</span>
+    </div>
+    <div class="row">
+      <button id="dl-animated">Animated SVG</button>
+      <button id="dl-frame">Frame SVG</button>
+      <button id="dl-srt">Captions SRT</button>
+      <button id="record">Record WebM</button>
+    </div>
+    <p class="hint" id="record-note">WebM recording uses your browser's MediaRecorder on a canvas;
+       it needs a Chromium-based browser and plays in real time. For MP4, render frames with the CLI and use ffmpeg.</p>
+    <h2 style="margin-top:18px">Check</h2>
+    <ul id="issues"><li class="ok">Not checked yet.</li></ul>
+    <h2 style="margin-top:18px">Storyboard</h2>
+    <div id="storyboard"></div>
+  </section>
+</main>
+<script src="/hf7.js"></script>
+<script>
+(function () {
+  var source = document.getElementById('source');
+  var preview = document.getElementById('preview');
+  var scrub = document.getElementById('scrub');
+  var timeLabel = document.getElementById('time');
+  var issuesEl = document.getElementById('issues');
+  var boardEl = document.getElementById('storyboard');
+  var comp = null;
+  var t = 0;
+  var playing = false;
+  var lastStamp = 0;
+  var blobUrl = null;
+
+  function parse() {
+    try { comp = window.HF7.parseComposition(source.value); }
+    catch (e) { comp = null; }
+    return comp;
+  }
+  function render() {
+    if (!parse()) return;
+    t = Math.min(t, Math.max(0, comp.duration - 0.001));
+    var svg = window.HF7.frameSVG(comp, t);
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
+    blobUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+    preview.src = blobUrl;
+    scrub.value = comp.duration ? Math.round(t / comp.duration * 1000) : 0;
+    timeLabel.textContent = t.toFixed(2) + 's / ' + comp.duration + 's';
+  }
+  function check() {
+    if (!parse()) { issuesEl.innerHTML = '<li class="error">Could not parse the composition.</li>'; return; }
+    var issues = window.HF7.validate(comp);
+    issuesEl.innerHTML = issues.length
+      ? issues.map(function (i) {
+          return '<li class="' + i.level + '">' + i.level + ' [' + i.code + '] ' +
+            (i.id ? i.id + ': ' : '') + i.message.replace(/</g, '&lt;') + '</li>';
+        }).join('')
+      : '<li class="ok">Check passed — no errors or warnings.</li>';
+    var board = window.HF7.storyboard(comp);
+    boardEl.textContent = board.title + ' — ' + board.width + 'x' + board.height + ', ' +
+      board.duration + 's @ ' + board.fps + 'fps (' + board.frames + ' frames)\n' +
+      board.scenes.map(function (s) {
+        return s.start + 's–' + s.end + 's: ' + s.elements.map(function (e) { return e.id; }).join(', ');
+      }).join('\n');
+  }
+  function download(name, content, type) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([content], { type: type }));
+    a.download = name;
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+  }
+  function tick(stamp) {
+    if (!playing) return;
+    if (lastStamp) t += (stamp - lastStamp) / 1000;
+    lastStamp = stamp;
+    if (comp && t >= comp.duration) { t = comp.duration - 0.001; playing = false; document.getElementById('play').textContent = 'Play'; }
+    render();
+    if (playing) requestAnimationFrame(tick);
+  }
+
+  document.getElementById('load-template').addEventListener('click', function () {
+    source.value = window.HF7.template(document.getElementById('template').value);
+    t = 0; render(); check();
+  });
+  document.getElementById('check').addEventListener('click', function () { render(); check(); });
+  source.addEventListener('input', render);
+  scrub.addEventListener('input', function () {
+    if (parse()) { t = scrub.value / 1000 * comp.duration; render(); }
+  });
+  document.getElementById('play').addEventListener('click', function () {
+    if (!parse()) return;
+    if (!playing && t >= comp.duration - 0.01) t = 0;
+    playing = !playing;
+    lastStamp = 0;
+    this.textContent = playing ? 'Pause' : 'Play';
+    if (playing) requestAnimationFrame(tick);
+  });
+  document.getElementById('dl-animated').addEventListener('click', function () {
+    if (parse()) download('composition.svg', window.HF7.animatedSVG(comp), 'image/svg+xml');
+  });
+  document.getElementById('dl-frame').addEventListener('click', function () {
+    if (parse()) download('frame.svg', window.HF7.frameSVG(comp, t), 'image/svg+xml');
+  });
+  document.getElementById('dl-srt').addEventListener('click', function () {
+    if (parse()) download('captions.srt', window.HF7.captionsSRT(comp), 'text/plain');
+  });
+  document.getElementById('record').addEventListener('click', function () {
+    if (!parse()) return;
+    if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
+      document.getElementById('record-note').textContent =
+        'This browser cannot record canvas video (no MediaRecorder). Use the CLI frame sequence + ffmpeg instead.';
+      return;
+    }
+    var canvas = document.createElement('canvas');
+    canvas.width = comp.width; canvas.height = comp.height;
+    var ctx = canvas.getContext('2d');
+    var recorder = new MediaRecorder(canvas.captureStream(comp.fps), { mimeType: 'video/webm' });
+    var chunks = [];
+    recorder.ondataavailable = function (e) { if (e.data.size) chunks.push(e.data); };
+    recorder.onstop = function () {
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(chunks, { type: 'video/webm' }));
+      a.download = 'composition.webm';
+      a.click();
+    };
+    var start = performance.now();
+    recorder.start();
+    (function draw(now) {
+      var elapsed = (now - start) / 1000;
+      if (elapsed >= comp.duration) { recorder.stop(); return; }
+      var img = new Image();
+      img.onload = function () { ctx.drawImage(img, 0, 0, comp.width, comp.height); };
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(window.HF7.frameSVG(comp, elapsed));
+      requestAnimationFrame(draw);
+    })(start);
+  });
+
+  source.value = window.HF7.template('product');
+  render(); check();
+})();
+</script>
+</body>
+</html>
